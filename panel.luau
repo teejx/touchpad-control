@@ -219,6 +219,7 @@ local reopenManagement = false
 
 
 
+local recoveryConfirm = false
 local browserOpen = false
 local browserMode = "save"
 local browserConfirm = false
@@ -769,6 +770,35 @@ restoreNativeBackup = function()
 end
 
 
+local function recoverLastSettings()
+    if not recoveryConfirm then
+        recoveryConfirm = true
+        backupStatus = "Confirm recovery to replace current profiles"
+        render()
+        return
+    end
+
+    recoveryConfirm = false
+
+    local called, data, err =
+        pcall(backup.readBackup)
+
+    if not called or not data then
+        backupStatus = "Recovery failed: "
+            .. tostring(called and err or data)
+        render()
+        return
+    end
+
+    local ok, applyError =
+        pcall(applyRestoredProfiles, data)
+
+    if not ok then
+        finishRestore("Recovery error: "
+            .. tostring(applyError))
+    end
+end
+
 render = function()
     if browserOpen then
         renderNativeBrowser()
@@ -823,10 +853,47 @@ render = function()
                     color = "primary",
                 }),
             }),
+            ui.column({
+                gap = 8,
+                padding = 12,
+                radius = 10,
+                fill = "surface_container",
+            }, {
+                ui.label({
+                    text = "Automatic recovery",
+                    fontWeight = "bold",
+                }),
+                ui.label({
+                    text = backup.hasBackup()
+                        and "Recovery snapshot available"
+                        or "No recovery snapshot available",
+                    fontSize = 12,
+                }),
+                ui.label({
+                    text = "A snapshot is saved before reset or restore.",
+                    fontSize = 12,
+                }),
+                ui.button({
+                    text = recoveryConfirm
+                        and "Confirm recovery"
+                        or "Recover last settings",
+                    variant = recoveryConfirm
+                        and "destructive" or "outline",
+                    onClick = function()
+                        if backup.hasBackup() then
+                            recoverLastSettings()
+                        else
+                            backupStatus = "No recovery snapshot available"
+                            render()
+                        end
+                    end,
+                }),
+            }),
             ui.button({
                 text = "Back",
                 variant = "outline",
                 onClick = function()
+                    recoveryConfirm = false
                     managementOpen = false
                     render()
                 end,
@@ -951,6 +1018,17 @@ render = function()
                 flexGrow = 1,
                 onClick = function()
                     if confirmReset then
+                        local called, ok, err =
+                            pcall(backup.backup)
+
+                        if not called or not ok then
+                            applyStatus = "Reset blocked: "
+                                .. tostring(called and err or ok)
+                            confirmReset = false
+                            render()
+                            return
+                        end
+
                         profiles.resetAll()
                         applyProfiles()
                         confirmReset = false
@@ -1034,6 +1112,7 @@ function refreshApps()
 end
 
 function onOpen(context)
+    recoveryConfirm = false
     browserOpen = false
     newFolderOpen = false
     newFolderName = ""
