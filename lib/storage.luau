@@ -1,5 +1,6 @@
 
 local M = {}
+local validation = require("./validation.luau")
 
 local function storagePath()
     local directory, err = noctalia.pluginDataDir()
@@ -9,19 +10,6 @@ local function storagePath()
     end
 
     return directory .. "/profiles.json"
-end
-
-local function validFactor(value)
-    return type(value) == "number"
-        and value >= 0.05
-        and value <= 2.0
-end
-
-local function validClass(class)
-    return type(class) == "string"
-        and #class > 0
-        and #class <= 256
-        and not class:find("%c")
 end
 
 function M.save(profiles)
@@ -35,10 +23,20 @@ function M.save(profiles)
         categories = profiles.categories,
     }
 
+    local validated, validationError = validation.validate(data)
+
+    if not validated then
+        return false, validationError
+    end
+
     local encoded = noctalia.json.encode(data)
 
     if not encoded then
         return false, "Unable to encode profiles"
+    end
+
+    if #encoded > validation.MAX_PROFILE_SIZE then
+        return false, "Profile file is too large"
     end
 
     local temporary = path .. ".tmp"
@@ -65,6 +63,26 @@ function M.load(profiles)
     if not path then return false, err end
 
     if not noctalia.fileExists(path) then
+        local initial = {
+            defaults = {
+                Global = 1.0,
+                Chromium = 1.0,
+                Electron = 1.0,
+            },
+            overrides = {},
+            categories = {},
+        }
+
+        local saved, saveError = M.save(initial)
+
+        if not saved then
+            return false, saveError
+        end
+
+        profiles.defaults = initial.defaults
+        profiles.overrides = initial.overrides
+        profiles.categories = initial.categories
+
         return true
     end
 
@@ -74,46 +92,20 @@ function M.load(profiles)
         return false, readError
     end
 
-    local data = noctalia.json.decode(raw)
+    local data, validationError = validation.decode(raw)
 
-    if type(data) ~= "table" or data.version ~= 1 then
-        return false, "Invalid profile data"
+    if not data then
+        return false, validationError
     end
 
-    if type(data.defaults) == "table" then
-        for _, category in ipairs({
-            "Global", "Chromium", "Electron"
-        }) do
-            local value = data.defaults[category]
+    profiles.defaults = {
+        Global = data.defaults.Global,
+        Chromium = data.defaults.Chromium,
+        Electron = data.defaults.Electron,
+    }
 
-            if validFactor(value) then
-                profiles.defaults[category] = value
-            end
-        end
-    end
-
-    profiles.overrides = {}
-    profiles.categories = {}
-
-    if type(data.overrides) == "table" then
-        for class, value in pairs(data.overrides) do
-            if validClass(class) and validFactor(value) then
-                profiles.overrides[class] = value
-            end
-        end
-    end
-
-    if type(data.categories) == "table" then
-        for class, category in pairs(data.categories) do
-            if validClass(class) and (
-                category == "Chromium"
-                or category == "Electron"
-                or category == "Other"
-            ) then
-                profiles.categories[class] = category
-            end
-        end
-    end
+    profiles.overrides = data.overrides
+    profiles.categories = data.categories
 
     return true
 end
