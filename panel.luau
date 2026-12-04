@@ -57,8 +57,16 @@ local function applyProfiles()
 end
 
 noctalia.state.watch("serviceStatus", function(value)
-    applyStatus = tostring(value)
-    if panelOpen and render then render() end
+    if not storageReady then return end
+
+    local nextStatus = tostring(value)
+    if applyStatus == nextStatus then return end
+
+    applyStatus = nextStatus
+
+    if panelOpen and render and not managementOpen then
+        render()
+    end
 end)
 
 local function slider(value, callback)
@@ -1046,8 +1054,28 @@ render = function()
     }))
 end
 
+local function applicationSignature(list)
+    local entries = {}
+
+    for _, app in ipairs(list) do
+        table.insert(entries, noctalia.json.encode({
+            tostring(app.class or ""),
+            tostring(app.name or ""),
+            tostring(app.runtime or ""),
+            tostring(app.icon or ""),
+            tostring(app.desktopFile or ""),
+            app.running == true,
+            tonumber(app.windows) or 0,
+        }))
+    end
+
+    table.sort(entries)
+
+    return noctalia.json.encode(entries)
+end
+
 function refreshApps()
-    if loading or not panelOpen then return end
+    if loading or not panelOpen or managementOpen then return end
 
     loading = true
 
@@ -1059,21 +1087,32 @@ function refreshApps()
 
         if err then
             loading = false
-            status = tostring(err)
-            render()
+            local nextStatus = tostring(err)
+
+            if status ~= nextStatus then
+                status = nextStatus
+                if not managementOpen then render() end
+            end
+
             return
         end
 
-        local function finish()
-            apps = installed.merge(result, installedApps)
-            status = tostring(#result) .. " running | " ..
-                tostring(#apps) .. " discovered"
+        local function finish(scanError)
+            local nextApps = installed.merge(result, installedApps)
+            local nextStatus = scanError and tostring(scanError)
+                or (tostring(#result) .. " running | " ..
+                    tostring(#nextApps) .. " discovered")
+
+            local changed =
+                applicationSignature(apps) ~= applicationSignature(nextApps)
+                or status ~= nextStatus
+
+            apps = nextApps
+            status = nextStatus
             loading = false
 
-            if panelOpen then
+            if changed and panelOpen and not managementOpen then
                 render()
-
-
             end
         end
 
@@ -1084,12 +1123,7 @@ function refreshApps()
                     installedScanned = true
                 end
 
-                finish()
-
-                if scanError then
-                    status = tostring(scanError)
-                    if panelOpen then render() end
-                end
+                finish(scanError)
             end)
         else
             finish()
@@ -1106,25 +1140,27 @@ function onOpen(context)
     panelOpen = true
 
 
-    if not profilesLoaded then
-        local loaded, loadError = storage.load(profiles)
-        storageReady = loaded
-        profilesLoaded = true
+    local loaded, loadError = storage.load(profiles)
+    storageReady = loaded
+    profilesLoaded = loaded
 
-        if not loaded then
-            applyStatus = "Load failed: " .. tostring(loadError)
-        end
+    if not loaded then
+        applyStatus = "Load failed: " .. tostring(loadError)
+    else
+        applyStatus = noctalia.state.get("serviceStatus")
+            or "Profiles loaded"
     end
     installedScanned = false
     confirmReset = false
-    applyStatus = noctalia.state.get("serviceStatus") or "Waiting for service"
     noctalia.setUpdateInterval(2000)
     render()
     refreshApps()
 end
 
 function update()
-    if panelOpen then refreshApps() end
+    if panelOpen and not managementOpen then
+        refreshApps()
+    end
 end
 
 function onClose()
