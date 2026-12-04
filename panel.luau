@@ -9,7 +9,6 @@ local profilesLoaded = false
 local storageReady = false
 
 local applyStatus = "Ready"
-local debugStatus = "Not initialized" 
 
 
 local apps = {}
@@ -35,8 +34,6 @@ local render
 local managementOpen = false
 
 local function applyProfiles()
-    debugStatus = "Save requested | storageReady="
-        .. tostring(storageReady)
     if not storageReady then
         applyStatus = "Profile storage unavailable"
         render()
@@ -51,8 +48,6 @@ local function applyProfiles()
         return
     end
 
-    debugStatus = "Saved | Global="
-        .. tostring(profiles.defaults.Global)
     applyStatus = "Applying..." 
     noctalia.state.set("profilesChanged", noctalia.json.encode({
         defaults = profiles.defaults,
@@ -211,8 +206,6 @@ end
 
 
 local backupStatus = "Ready"
-local pickerBusy = false
-local reopenManagement = false
 
 
 
@@ -649,21 +642,17 @@ end
 
 
 local function finishRestore(message)
-    pickerBusy = false
     backupStatus = message
+    browserOpen = false
+    recoveryConfirm = false
 
     if panelOpen then
         managementOpen = true
         render()
-    else
-        reopenManagement = true
-        noctalia.togglePanel("teejx/touchpad-control:panel")
     end
 end
 
 local function applyRestoredProfiles(data)
-    debugStatus = "Restore requested | storageReady="
-        .. tostring(storageReady)
     if not storageReady then
         finishRestore("Profile storage unavailable")
         return
@@ -836,9 +825,7 @@ render = function()
                     fontSize = 12,
                 }),
                 ui.button({
-                    text = pickerBusy
-                        and "File picker open..."
-                        or "Create backup",
+                    text = "Create backup",
                     variant = "primary",
                     onClick = createManualBackup,
                 }),
@@ -848,7 +835,7 @@ render = function()
                     onClick = restoreManualBackup,
                 }),
                 ui.label({
-                    text = backupStatus .. " | " .. debugStatus,
+                    text = backupStatus,
                     fontSize = 12,
                     color = "primary",
                 }),
@@ -966,8 +953,7 @@ render = function()
         }),
 
         ui.label({
-            text = status .. " | " .. applyStatus
-                .. " | " .. debugStatus,
+            text = status .. " | " .. applyStatus,
             fontSize = 12,
         }),
 
@@ -1116,8 +1102,7 @@ function onOpen(context)
     browserOpen = false
     newFolderOpen = false
     newFolderName = ""
-    managementOpen = reopenManagement
-    reopenManagement = false
+    managementOpen = false
     panelOpen = true
 
 
@@ -1125,9 +1110,6 @@ function onOpen(context)
         local loaded, loadError = storage.load(profiles)
         storageReady = loaded
         profilesLoaded = true
-        debugStatus = "Storage initialized: "
-            .. tostring(loaded)
-            .. " | " .. tostring(loadError)
 
         if not loaded then
             applyStatus = "Load failed: " .. tostring(loadError)

@@ -118,35 +118,6 @@ function M.load(profiles)
     return true
 end
 
-function M.debug()
-    local path, err = storagePath()
-
-    if not path then
-        return "Path error: " .. tostring(err)
-    end
-
-    local probe = path .. ".probe"
-    local ok, writeError = noctalia.writeFile(probe, "test")
-
-    if not ok then
-        return "Write error: " .. tostring(writeError)
-    end
-
-    local renamed, renameError =
-        noctalia.renameFile(probe, probe .. ".renamed")
-
-    if not renamed then
-        noctalia.removeFile(probe)
-        return "Rename error: " .. tostring(renameError)
-    end
-
-    local content = noctalia.readFile(probe .. ".renamed")
-    noctalia.removeFile(probe .. ".renamed")
-
-    return path ..
-        " | Read: " .. tostring(content == "test") ..
-        " | Saved: " .. tostring(noctalia.fileExists(path))
-end
 
 return M
 
