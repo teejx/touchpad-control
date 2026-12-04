@@ -228,6 +228,9 @@ end
 
 
 local backupStatus = "Ready"
+local browserOperation = nil
+local panelSession = 0
+local restoreCandidate = nil
 
 
 
@@ -249,6 +252,41 @@ local browserEntries = {}
 local newFolderOpen = false
 local newFolderName = ""
 
+
+local function beginBrowserOperation(message)
+    if browserOperation or not panelOpen then
+        return nil
+    end
+
+    local operation = {
+        session = panelSession,
+        message = message,
+    }
+
+    browserOperation = operation
+    render()
+
+    return operation
+end
+
+local function finishBrowserOperation(operation)
+    if browserOperation ~= operation then
+        return false
+    end
+
+    browserOperation = nil
+
+    if not panelOpen then
+        return false
+    end
+
+    if operation.session ~= panelSession then
+        render()
+        return false
+    end
+
+    return true
+end
 
 local function joinPath(directory, name)
     return directory:gsub("/+$", "") .. "/" .. name
@@ -277,6 +315,7 @@ local function browseDirectory(path)
         browserDirectory = "/"
     end
 
+    restoreCandidate = nil
     browserConfirm = false
     overwriteTarget = nil
     browserPath = browserDirectory
@@ -316,6 +355,7 @@ end
 
 local function createManualBackup()
     browserMode = "save"
+    restoreCandidate = nil
     browserConfirm = false
     overwriteTarget = nil
     browserOpen = true
@@ -333,6 +373,8 @@ local function createManualBackup()
 end
 
 local function saveNativeBackup()
+    if browserOperation then return end
+
     local name = browserFilename
 
     if name == ""
@@ -373,21 +415,42 @@ local function saveNativeBackup()
     local overwrite = exists and overwriteTarget == path
     overwriteTarget = nil
 
-    local called, ok, err =
-        pcall(backup.export, path, overwrite)
+    local operation =
+        beginBrowserOperation("Saving backup...")
 
-    if not called or not ok then
-        browserStatus = "Save failed: "
-            .. tostring(called and err or ok)
-        render()
-        return
+    if not operation then return end
+
+    local function completed(destination, err)
+        local current = finishBrowserOperation(operation)
+
+        if not destination then
+            if current then
+                browserStatus = "Save failed: " .. tostring(err)
+                render()
+            end
+            return
+        end
+
+        backupStatus = (overwrite
+            and "Backup overwritten: "
+            or "Backup saved: ") .. destination
+
+        if current then
+            browserOpen = false
+            render()
+        end
     end
 
-    browserOpen = false
-    backupStatus = (overwrite
-        and "Backup overwritten: "
-        or "Backup saved: ") .. name
-    render()
+    local called, err = pcall(
+        backup.exportAsync,
+        path,
+        overwrite,
+        completed
+    )
+
+    if not called and browserOperation == operation then
+        completed(nil, err)
+    end
 end
 
 local function createNativeFolder()
@@ -425,6 +488,7 @@ local function createNativeFolder()
     newFolderOpen = false
     newFolderName = ""
     overwriteTarget = nil
+    restoreCandidate = nil
     browserConfirm = false
     browseDirectory(path)
 end
@@ -452,6 +516,7 @@ local function renderNativeBrowser()
                     ))
                 else
                     browserFilename = item.name
+                    restoreCandidate = nil
                     browserConfirm = false
                     overwriteTarget = nil
                     browserStatus = "Selected: " .. item.name
@@ -519,6 +584,7 @@ local function renderNativeBrowser()
                 onChange = function(value)
                     browserPath = tostring(value)
                     overwriteTarget = nil
+                    restoreCandidate = nil
                     browserConfirm = false
                 end,
             }),
@@ -542,6 +608,7 @@ local function renderNativeBrowser()
                 newFolderOpen = not newFolderOpen
                 newFolderName = ""
                 overwriteTarget = nil
+                restoreCandidate = nil
                 browserConfirm = false
                 render()
             end,
@@ -575,6 +642,7 @@ local function renderNativeBrowser()
             value = browserFilename,
             onChange = function(value)
                 browserFilename = tostring(value)
+                restoreCandidate = nil
                 browserConfirm = false
                 overwriteTarget = nil
             end,
@@ -587,6 +655,7 @@ local function renderNativeBrowser()
                 flexGrow = 1,
                 onClick = function()
                     overwriteTarget = nil
+                    restoreCandidate = nil
                     browserConfirm = false
                     browserOpen = false
                     render()
@@ -719,6 +788,7 @@ end
 
 local function restoreManualBackup()
     browserMode = "restore"
+    restoreCandidate = nil
     browserConfirm = false
     overwriteTarget = nil
     browserFilename = ""
@@ -735,6 +805,8 @@ local function restoreManualBackup()
 end
 
 restoreNativeBackup = function()
+    if browserOperation then return end
+
     local name = browserFilename
 
     if name == ""
@@ -743,6 +815,7 @@ restoreNativeBackup = function()
         or name:lower():sub(-5) ~= ".json"
     then
         browserStatus = "Select a valid JSON backup"
+        restoreCandidate = nil
         browserConfirm = false
         render()
         return
@@ -750,33 +823,66 @@ restoreNativeBackup = function()
 
     local path = joinPath(browserDirectory, name)
 
-    local called, data, err =
-        pcall(backup.import, path)
+    if browserConfirm
+        and restoreCandidate
+        and restoreCandidate.path == path
+    then
+        local data = restoreCandidate.data
 
-    if not called or not data then
-        browserStatus = "Invalid backup: "
-            .. tostring(called and err or data)
+        restoreCandidate = nil
         browserConfirm = false
-        render()
+        browserOpen = false
+
+        local ok, applyError =
+            pcall(applyRestoredProfiles, data)
+
+        if not ok then
+            finishRestore("Restore error: "
+                .. tostring(applyError))
+        end
+
         return
     end
 
-    if not browserConfirm then
-        browserConfirm = true
-        browserStatus = "Confirm to replace current profiles"
-        render()
-        return
-    end
-
+    restoreCandidate = nil
     browserConfirm = false
-    browserOpen = false
 
-    local ok, applyError =
-        pcall(applyRestoredProfiles, data)
+    local operation =
+        beginBrowserOperation("Validating backup...")
 
-    if not ok then
-        finishRestore("Restore error: "
-            .. tostring(applyError))
+    if not operation then return end
+
+    local function completed(data, err)
+        if not finishBrowserOperation(operation) then
+            return
+        end
+
+        if not data then
+            browserStatus = "Invalid backup: " .. tostring(err)
+            render()
+            return
+        end
+
+        restoreCandidate = {
+            path = path,
+            data = data,
+        }
+
+        browserConfirm = true
+        browserStatus =
+            "Backup validated. Confirm to restore: " .. path
+
+        render()
+    end
+
+    local called, err = pcall(
+        backup.importAsync,
+        path,
+        completed
+    )
+
+    if not called and browserOperation == operation then
+        completed(nil, err)
     end
 end
 
@@ -811,6 +917,31 @@ local function recoverLastSettings()
 end
 
 render = function()
+    if browserOperation then
+        panel.render(ui.column({
+            gap = 12,
+            padding = 12,
+            flexGrow = 1,
+        }, {
+            ui.label({
+                text = "Profile Management",
+                fontSize = 22,
+                fontWeight = "bold",
+                color = "primary",
+            }),
+            ui.label({
+                text = browserOperation.message,
+                fontSize = 14,
+            }),
+            ui.label({
+                text = "Please wait for the current operation to complete.",
+                fontSize = 12,
+            }),
+        }))
+
+        return
+    end
+
     if browserOpen then
         renderNativeBrowser()
         return
@@ -1145,7 +1276,12 @@ function refreshApps()
     end)
 end
 
+
 function onOpen(context)
+    panelSession += 1
+    restoreCandidate = nil
+    browserConfirm = false
+    overwriteTarget = nil
     recoveryConfirm = false
     browserOpen = false
     newFolderOpen = false
@@ -1178,6 +1314,10 @@ function update()
 end
 
 function onClose()
+    panelSession += 1
+    restoreCandidate = nil
+    browserConfirm = false
+    overwriteTarget = nil
     panelOpen = false
 end
 

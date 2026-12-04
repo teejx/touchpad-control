@@ -1,6 +1,7 @@
 
 local M = {}
 local validation = require("./validation.luau")
+local filesystem = require("./filesystem.luau")
 
 local function directory()
     return noctalia.pluginDataDir()
@@ -89,6 +90,74 @@ function M.import(path)
     end
 
     return validation.decode(noctalia.readFile(path))
+end
+
+function M.exportAsync(path, overwrite, callback)
+    if type(path) ~= "string"
+        or path:sub(1, 1) ~= "/"
+    then
+        callback(nil, "Enter an absolute file path")
+        return
+    end
+
+    local dir = directory()
+
+    if not dir then
+        callback(nil, "Data directory unavailable")
+        return
+    end
+
+    local source = dir .. "/profiles.json"
+
+    filesystem.read(source, function(raw, readError, digest)
+        if not raw then
+            callback(nil, readError)
+            return
+        end
+
+        local data, validationError =
+            validation.decode(raw)
+
+        if not data then
+            callback(nil, validationError)
+            return
+        end
+
+        filesystem.export(
+            source,
+            path,
+            dir,
+            overwrite,
+            digest,
+            callback
+        )
+    end)
+end
+
+function M.importAsync(path, callback)
+    if type(path) ~= "string"
+        or path:sub(1, 1) ~= "/"
+    then
+        callback(nil, "Enter an absolute file path")
+        return
+    end
+
+    filesystem.read(path, function(raw, readError)
+        if not raw then
+            callback(nil, readError)
+            return
+        end
+
+        local data, validationError =
+            validation.decode(raw)
+
+        if not data then
+            callback(nil, validationError)
+            return
+        end
+
+        callback(data, nil)
+    end)
 end
 
 return M
