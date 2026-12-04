@@ -226,9 +226,13 @@ local overwriteTarget = nil
 local restoreNativeBackup
 local browserDirectory = ""
 local browserPath = ""
+local browserPathRevision = 0
 local browserFilename = ""
 local browserStatus = ""
 local browserEntries = {}
+local newFolderOpen = false
+local newFolderName = ""
+
 
 local function joinPath(directory, name)
     return directory:gsub("/+$", "") .. "/" .. name
@@ -260,6 +264,9 @@ local function browseDirectory(path)
     browserConfirm = false
     overwriteTarget = nil
     browserPath = browserDirectory
+    browserPathRevision += 1
+    newFolderOpen = false
+    newFolderName = ""
     browserEntries = {}
 
     for _, name in ipairs(entries) do
@@ -367,6 +374,45 @@ local function saveNativeBackup()
     render()
 end
 
+local function createNativeFolder()
+    local name = newFolderName
+
+    if name == ""
+        or name == "."
+        or name == ".."
+        or name:find("/")
+        or name:find("%c")
+    then
+        browserStatus = "Invalid folder name"
+        render()
+        return
+    end
+
+    local path = joinPath(browserDirectory, name)
+
+    if noctalia.fileExists(path) or noctalia.fileInfo(path) then
+        browserStatus = "Destination already exists"
+        render()
+        return
+    end
+
+    local called, ok, err =
+        pcall(noctalia.mkdirAll, path)
+
+    if not called or not ok then
+        browserStatus = "Cannot create folder: "
+            .. tostring(called and err or ok)
+        render()
+        return
+    end
+
+    newFolderOpen = false
+    newFolderName = ""
+    overwriteTarget = nil
+    browserConfirm = false
+    browseDirectory(path)
+end
+
 local function renderNativeBrowser()
     local rows = {}
 
@@ -425,11 +471,7 @@ local function renderNativeBrowser()
         }))
     end
 
-    panel.render(ui.column({
-        gap = 10,
-        padding = 12,
-        flexGrow = 1,
-    }, {
+    local children = {
         ui.label({
             text = browserMode == "save"
                 and "Save Touchpad Backup"
@@ -454,11 +496,14 @@ local function renderNativeBrowser()
                 end,
             }),
             ui.input({
-                key = "browser-directory",
+                key = "browser-directory-"
+                    .. tostring(browserPathRevision),
                 value = browserPath,
                 flexGrow = 1,
                 onChange = function(value)
                     browserPath = tostring(value)
+                    overwriteTarget = nil
+                    browserConfirm = false
                 end,
             }),
             ui.button({
@@ -470,6 +515,24 @@ local function renderNativeBrowser()
         }),
 
         ui.row({ gap = 4 }, shortcuts),
+
+        ui.button({
+            text = newFolderOpen
+                and "Hide new folder"
+                or "New folder",
+            variant = "outline",
+            controlSize = "sm",
+            onClick = function()
+                newFolderOpen = not newFolderOpen
+                newFolderName = ""
+                overwriteTarget = nil
+                browserConfirm = false
+                render()
+            end,
+        }),
+
+
+
 
         ui.label({
             text = browserStatus,
@@ -533,7 +596,54 @@ local function renderNativeBrowser()
                 end,
             }),
         }),
-    }))
+    }
+
+    if newFolderOpen then
+        table.insert(children, 5,
+        ui.column({
+            gap = 8,
+            padding = 10,
+            radius = 8,
+            fill = "surface_container",
+        }, {
+            ui.label({
+                text = "Create new folder",
+                fontWeight = "bold",
+            }),
+            ui.input({
+                key = "new-folder-name",
+                value = newFolderName,
+                placeholder = "Folder name",
+                onChange = function(value)
+                    newFolderName = tostring(value)
+                end,
+            }),
+            ui.row({ gap = 6 }, {
+                ui.button({
+                    text = "Cancel",
+                    variant = "outline",
+                    flexGrow = 1,
+                    onClick = function()
+                        newFolderOpen = false
+                        newFolderName = ""
+                        render()
+                    end,
+                }),
+                ui.button({
+                    text = "Create folder",
+                    variant = "primary",
+                    flexGrow = 1,
+                    onClick = createNativeFolder,
+                }),
+            }),
+        }))
+    end
+
+    panel.render(ui.column({
+        gap = 10,
+        padding = 12,
+        flexGrow = 1,
+    }, children))
 end
 
 
@@ -925,6 +1035,8 @@ end
 
 function onOpen(context)
     browserOpen = false
+    newFolderOpen = false
+    newFolderName = ""
     managementOpen = reopenManagement
     reopenManagement = false
     panelOpen = true
