@@ -121,12 +121,12 @@ function M.readBackup()
     )
 end
 
-function M.export(path)
+function M.export(path, overwrite)
     if type(path) ~= "string" or path:sub(1, 1) ~= "/" then
         return false, "Enter an absolute file path"
     end
 
-    if noctalia.fileExists(path) then
+    if noctalia.fileExists(path) and overwrite ~= true then
         return false, "Destination already exists"
     end
 
@@ -141,6 +141,10 @@ function M.export(path)
 
     if not data then
         return false, err
+    end
+
+    if overwrite == true then
+        return atomicWrite(path, raw)
     end
 
     return noctalia.writeFile(path, raw)

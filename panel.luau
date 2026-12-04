@@ -9,6 +9,7 @@ local profilesLoaded = false
 local storageReady = false
 
 local applyStatus = "Ready"
+local debugStatus = "Not initialized" 
 
 
 local apps = {}
@@ -34,6 +35,8 @@ local render
 local managementOpen = false
 
 local function applyProfiles()
+    debugStatus = "Save requested | storageReady="
+        .. tostring(storageReady)
     if not storageReady then
         applyStatus = "Profile storage unavailable"
         render()
@@ -48,7 +51,9 @@ local function applyProfiles()
         return
     end
 
-    applyStatus = "Applying..."
+    debugStatus = "Saved | Global="
+        .. tostring(profiles.defaults.Global)
+    applyStatus = "Applying..." 
     noctalia.state.set("profilesChanged", noctalia.json.encode({
         defaults = profiles.defaults,
         overrides = profiles.overrides,
@@ -209,66 +214,457 @@ local backupStatus = "Ready"
 local pickerBusy = false
 local reopenManagement = false
 
-local function createManualBackup()
-    if pickerBusy then return end
 
-    pickerBusy = true
-    backupStatus = "Opening file picker..."
-    render()
 
-    local started = noctalia.runAsync({
-        "sh",
-        "-c",
-        "dir=$(xdg-user-dir DOCUMENTS 2>/dev/null); [ -d \"$dir\" ] || dir=\"$HOME\"; exec zenity --file-selection --save --title=\"Save Touchpad Backup\" --filename=\"$dir/touchpad-backup-$(date +%Y-%m-%d-%H%M%S).json\" --file-filter=\"JSON files | *.json\""
-    }, function(result)
-        pickerBusy = false
 
-        if result.exitCode == 0 then
-            local path = (result.stdout or ""):gsub("[\r\n]+$", "")
 
-            if path == "" then
-                backupStatus = "No destination selected"
-            else
-                if path:sub(-5):lower() ~= ".json" then
-                    path = path .. ".json"
-                end
 
-                local called, ok, err = pcall(backup.export, path)
+local browserOpen = false
+local browserMode = "save"
+local browserConfirm = false
+local overwriteTarget = nil
+local restoreNativeBackup
+local browserDirectory = ""
+local browserPath = ""
+local browserFilename = ""
+local browserStatus = ""
+local browserEntries = {}
 
-                if called and ok then
-                    backupStatus = "Backup saved successfully"
-                else
-                    backupStatus = "Backup failed: "
-                        .. tostring(called and err or ok)
-                end
-            end
-        elseif result.exitCode == 1 then
-            backupStatus = "Backup cancelled"
-        else
-            backupStatus = "File picker failed: "
-                .. tostring(result.stderr or result.exitCode)
-        end
+local function joinPath(directory, name)
+    return directory:gsub("/+$", "") .. "/" .. name
+end
 
-        if panelOpen then
-            managementOpen = true
-            render()
-        else
-            reopenManagement = true
-            noctalia.togglePanel("teejx/touchpad-control:panel")
-        end
-    end)
+local function browseDirectory(path)
+    path = noctalia.expandPath(path)
 
-    if not started then
-        pickerBusy = false
-        backupStatus = "Unable to launch file picker"
+    if path:sub(1, 1) ~= "/" then
+        browserStatus = "Enter an absolute directory path"
         render()
         return
     end
 
-    panel.close()
+    local entries, err = noctalia.listDir(path)
+
+    if not entries then
+        browserStatus = "Cannot open directory: " .. tostring(err)
+        render()
+        return
+    end
+
+    browserDirectory = path:gsub("/+$", "")
+
+    if browserDirectory == "" then
+        browserDirectory = "/"
+    end
+
+    browserConfirm = false
+    overwriteTarget = nil
+    browserPath = browserDirectory
+    browserEntries = {}
+
+    for _, name in ipairs(entries) do
+        if name:sub(1, 1) ~= "." then
+            local info = noctalia.fileInfo(
+                joinPath(browserDirectory, name)
+            )
+
+            if info and (
+                info.isDir or name:lower():sub(-5) == ".json"
+            ) then
+                table.insert(browserEntries, {
+                    name = name,
+                    isDir = info.isDir,
+                })
+            end
+        end
+    end
+
+    table.sort(browserEntries, function(a, b)
+        if a.isDir ~= b.isDir then
+            return a.isDir
+        end
+
+        return a.name:lower() < b.name:lower()
+    end)
+
+    browserStatus = tostring(#browserEntries) .. " items"
+    render()
 end
 
+local function createManualBackup()
+    browserMode = "save"
+    browserConfirm = false
+    overwriteTarget = nil
+    browserOpen = true
+    browserFilename = "touchpad-backup-"
+        .. tostring(os.time()) .. ".json"
+
+    local documents = noctalia.expandPath("~/Documents")
+    local info = noctalia.fileInfo(documents)
+
+    if info and info.isDir then
+        browseDirectory(documents)
+    else
+        browseDirectory("~/")
+    end
+end
+
+local function saveNativeBackup()
+    local name = browserFilename
+
+    if name == ""
+        or name == "."
+        or name == ".."
+        or name:find("/")
+        or name:find("%c")
+    then
+        browserStatus = "Invalid filename"
+        render()
+        return
+    end
+
+    if name:lower():sub(-5) ~= ".json" then
+        name = name .. ".json"
+    end
+
+    local path = joinPath(browserDirectory, name)
+
+    local exists = noctalia.fileExists(path)
+    local info = noctalia.fileInfo(path)
+
+    if info and info.isDir then
+        browserStatus = "Destination is a directory"
+        overwriteTarget = nil
+        render()
+        return
+    end
+
+    if exists and overwriteTarget ~= path then
+        overwriteTarget = path
+        browserStatus = "Backup already exists. Confirm overwrite: "
+            .. name
+        render()
+        return
+    end
+
+    local overwrite = exists and overwriteTarget == path
+    overwriteTarget = nil
+
+    local called, ok, err =
+        pcall(backup.export, path, overwrite)
+
+    if not called or not ok then
+        browserStatus = "Save failed: "
+            .. tostring(called and err or ok)
+        render()
+        return
+    end
+
+    browserOpen = false
+    backupStatus = (overwrite
+        and "Backup overwritten: "
+        or "Backup saved: ") .. name
+    render()
+end
+
+local function renderNativeBrowser()
+    local rows = {}
+
+    for _, entry in ipairs(browserEntries) do
+        local item = entry
+
+        table.insert(rows, ui.button({
+            key = "browser-" .. item.name,
+            text = (item.isDir and "[DIR] "
+                or (browserFilename == item.name
+                    and "[SELECTED] " or "[JSON] "))
+                .. item.name,
+            variant = not item.isDir
+                and browserFilename == item.name
+                and "primary" or "outline",
+            controlSize = "sm",
+            onClick = function()
+                if item.isDir then
+                    browseDirectory(joinPath(
+                        browserDirectory, item.name
+                    ))
+                else
+                    browserFilename = item.name
+                    browserConfirm = false
+                    overwriteTarget = nil
+                    browserStatus = "Selected: " .. item.name
+                    render()
+                end
+            end,
+        }))
+    end
+
+    if #rows == 0 then
+        table.insert(rows, ui.label({
+            text = "No folders or JSON files",
+            textAlign = "center",
+        }))
+    end
+
+    local shortcuts = {}
+
+    for _, name in ipairs({
+        "Home", "Documents", "Downloads", "Desktop"
+    }) do
+        local location = name
+
+        table.insert(shortcuts, ui.button({
+            text = location,
+            variant = "outline",
+            controlSize = "sm",
+            flexGrow = 1,
+            onClick = function()
+                browseDirectory(location == "Home"
+                    and "~/" or "~/" .. location)
+            end,
+        }))
+    end
+
+    panel.render(ui.column({
+        gap = 10,
+        padding = 12,
+        flexGrow = 1,
+    }, {
+        ui.label({
+            text = browserMode == "save"
+                and "Save Touchpad Backup"
+                or "Restore Touchpad Backup",
+            fontSize = 22,
+            fontWeight = "bold",
+            color = "primary",
+        }),
+
+        ui.row({ gap = 6 }, {
+            ui.button({
+                text = "Up",
+                variant = "outline",
+                onClick = function()
+                    local parent =
+                        browserDirectory:match("^(.*)/[^/]+$")
+
+                    browseDirectory(
+                        parent and parent ~= ""
+                        and parent or "/"
+                    )
+                end,
+            }),
+            ui.input({
+                key = "browser-directory",
+                value = browserPath,
+                flexGrow = 1,
+                onChange = function(value)
+                    browserPath = tostring(value)
+                end,
+            }),
+            ui.button({
+                text = "Go",
+                onClick = function()
+                    browseDirectory(browserPath)
+                end,
+            }),
+        }),
+
+        ui.row({ gap = 4 }, shortcuts),
+
+        ui.label({
+            text = browserStatus,
+            fontSize = 12,
+            color = "primary",
+        }),
+
+        ui.scroll({
+            flexGrow = 1,
+            gap = 4,
+        }, rows),
+
+        ui.separator({}),
+
+        ui.label({
+            text = browserMode == "save"
+                and "Backup filename"
+                or "Selected backup",
+            fontWeight = "bold",
+        }),
+
+        ui.input({
+            key = "browser-filename-" .. browserFilename,
+            value = browserFilename,
+            onChange = function(value)
+                browserFilename = tostring(value)
+                browserConfirm = false
+                overwriteTarget = nil
+            end,
+        }),
+
+        ui.row({ gap = 8 }, {
+            ui.button({
+                text = "Cancel",
+                variant = "outline",
+                flexGrow = 1,
+                onClick = function()
+                    overwriteTarget = nil
+                    browserConfirm = false
+                    browserOpen = false
+                    render()
+                end,
+            }),
+            ui.button({
+                text = browserMode == "save"
+                    and (overwriteTarget
+                        and "Confirm overwrite"
+                        or "Save backup")
+                    or (browserConfirm
+                        and "Confirm restore"
+                        or "Restore backup"),
+                variant = (browserConfirm or overwriteTarget)
+                    and "destructive" or "primary",
+                flexGrow = 1,
+                onClick = function()
+                    if browserMode == "save" then
+                        saveNativeBackup()
+                    else
+                        restoreNativeBackup()
+                    end
+                end,
+            }),
+        }),
+    }))
+end
+
+
+local function finishRestore(message)
+    pickerBusy = false
+    backupStatus = message
+
+    if panelOpen then
+        managementOpen = true
+        render()
+    else
+        reopenManagement = true
+        noctalia.togglePanel("teejx/touchpad-control:panel")
+    end
+end
+
+local function applyRestoredProfiles(data)
+    debugStatus = "Restore requested | storageReady="
+        .. tostring(storageReady)
+    if not storageReady then
+        finishRestore("Profile storage unavailable")
+        return
+    end
+
+    local backedUp, backupError = backup.backup()
+
+    if not backedUp then
+        finishRestore("Recovery backup failed: "
+            .. tostring(backupError))
+        return
+    end
+
+    local saved, saveError = storage.save(data)
+
+    if not saved then
+        finishRestore("Restore failed: "
+            .. tostring(saveError))
+        return
+    end
+
+    profiles.defaults = data.defaults
+    profiles.overrides = data.overrides
+    profiles.categories = data.categories
+
+    applyStatus = "Applying restored profiles..."
+
+    noctalia.state.set(
+        "profilesChanged",
+        noctalia.json.encode({
+            defaults = profiles.defaults,
+            overrides = profiles.overrides,
+            categories = profiles.categories,
+        })
+    )
+
+    finishRestore("Profiles restored and saved")
+end
+
+
+
+
+local function restoreManualBackup()
+    browserMode = "restore"
+    browserConfirm = false
+    overwriteTarget = nil
+    browserFilename = ""
+    browserOpen = true
+
+    local documents = noctalia.expandPath("~/Documents")
+    local info = noctalia.fileInfo(documents)
+
+    if info and info.isDir then
+        browseDirectory(documents)
+    else
+        browseDirectory("~/")
+    end
+end
+
+restoreNativeBackup = function()
+    local name = browserFilename
+
+    if name == ""
+        or name:find("/")
+        or name:find("%c")
+        or name:lower():sub(-5) ~= ".json"
+    then
+        browserStatus = "Select a valid JSON backup"
+        browserConfirm = false
+        render()
+        return
+    end
+
+    local path = joinPath(browserDirectory, name)
+
+    local called, data, err =
+        pcall(backup.import, path)
+
+    if not called or not data then
+        browserStatus = "Invalid backup: "
+            .. tostring(called and err or data)
+        browserConfirm = false
+        render()
+        return
+    end
+
+    if not browserConfirm then
+        browserConfirm = true
+        browserStatus = "Confirm to replace current profiles"
+        render()
+        return
+    end
+
+    browserConfirm = false
+    browserOpen = false
+
+    local ok, applyError =
+        pcall(applyRestoredProfiles, data)
+
+    if not ok then
+        finishRestore("Restore error: "
+            .. tostring(applyError))
+    end
+end
+
+
 render = function()
+    if browserOpen then
+        renderNativeBrowser()
+        return
+    end
+
     if managementOpen then
         panel.render(ui.column({
             gap = 10,
@@ -306,8 +702,13 @@ render = function()
                     variant = "primary",
                     onClick = createManualBackup,
                 }),
+                ui.button({
+                    text = "Restore backup",
+                    variant = "outline",
+                    onClick = restoreManualBackup,
+                }),
                 ui.label({
-                    text = backupStatus,
+                    text = backupStatus .. " | " .. debugStatus,
                     fontSize = 12,
                     color = "primary",
                 }),
@@ -388,7 +789,8 @@ render = function()
         }),
 
         ui.label({
-            text = status .. " | " .. applyStatus,
+            text = status .. " | " .. applyStatus
+                .. " | " .. debugStatus,
             fontSize = 12,
         }),
 
@@ -522,6 +924,7 @@ function refreshApps()
 end
 
 function onOpen(context)
+    browserOpen = false
     managementOpen = reopenManagement
     reopenManagement = false
     panelOpen = true
@@ -531,6 +934,9 @@ function onOpen(context)
         local loaded, loadError = storage.load(profiles)
         storageReady = loaded
         profilesLoaded = true
+        debugStatus = "Storage initialized: "
+            .. tostring(loaded)
+            .. " | " .. tostring(loadError)
 
         if not loaded then
             applyStatus = "Load failed: " .. tostring(loadError)
