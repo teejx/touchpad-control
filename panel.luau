@@ -4,6 +4,7 @@ local installed = require("./lib/installed.luau")
 local profiles = require("./lib/profiles.luau")
 
 local storage = require("./lib/storage.luau")
+local backup = require("./lib/backup.luau")
 local profilesLoaded = false
 local storageReady = false
 
@@ -30,6 +31,7 @@ local displayNames = {
 }
 
 local render
+local managementOpen = false
 
 local function applyProfiles()
     if not storageReady then
@@ -202,7 +204,130 @@ local function applicationRow(app)
     })
 end
 
+
+local backupStatus = "Ready"
+local pickerBusy = false
+local reopenManagement = false
+
+local function createManualBackup()
+    if pickerBusy then return end
+
+    pickerBusy = true
+    backupStatus = "Opening file picker..."
+    render()
+
+    local started = noctalia.runAsync({
+        "sh",
+        "-c",
+        "dir=$(xdg-user-dir DOCUMENTS 2>/dev/null); [ -d \"$dir\" ] || dir=\"$HOME\"; exec zenity --file-selection --save --title=\"Save Touchpad Backup\" --filename=\"$dir/touchpad-backup-$(date +%Y-%m-%d-%H%M%S).json\" --file-filter=\"JSON files | *.json\""
+    }, function(result)
+        pickerBusy = false
+
+        if result.exitCode == 0 then
+            local path = (result.stdout or ""):gsub("[\r\n]+$", "")
+
+            if path == "" then
+                backupStatus = "No destination selected"
+            else
+                if path:sub(-5):lower() ~= ".json" then
+                    path = path .. ".json"
+                end
+
+                local called, ok, err = pcall(backup.export, path)
+
+                if called and ok then
+                    backupStatus = "Backup saved successfully"
+                else
+                    backupStatus = "Backup failed: "
+                        .. tostring(called and err or ok)
+                end
+            end
+        elseif result.exitCode == 1 then
+            backupStatus = "Backup cancelled"
+        else
+            backupStatus = "File picker failed: "
+                .. tostring(result.stderr or result.exitCode)
+        end
+
+        if panelOpen then
+            managementOpen = true
+            render()
+        else
+            reopenManagement = true
+            noctalia.togglePanel("teejx/touchpad-control:panel")
+        end
+    end)
+
+    if not started then
+        pickerBusy = false
+        backupStatus = "Unable to launch file picker"
+        render()
+        return
+    end
+
+    panel.close()
+end
+
 render = function()
+    if managementOpen then
+        panel.render(ui.column({
+            gap = 10,
+            padding = 12,
+            flexGrow = 1,
+        }, {
+            ui.label({
+                text = "Profile Management",
+                fontSize = 22,
+                fontWeight = "bold",
+                color = "primary",
+            }),
+            ui.label({
+                text = "Manage your sensitivity backups.",
+                fontSize = 12,
+            }),
+            ui.column({
+                gap = 8,
+                padding = 12,
+                radius = 10,
+                fill = "surface_container",
+            }, {
+                ui.label({
+                    text = "Manual backups",
+                    fontWeight = "bold",
+                }),
+                ui.label({
+                    text = "Save and restore multiple profile backups.",
+                    fontSize = 12,
+                }),
+                ui.button({
+                    text = pickerBusy
+                        and "File picker open..."
+                        or "Create backup",
+                    variant = "primary",
+                    onClick = createManualBackup,
+                }),
+                ui.label({
+                    text = backupStatus,
+                    fontSize = 12,
+                    color = "primary",
+                }),
+            }),
+            ui.button({
+                text = "Back",
+                variant = "outline",
+                onClick = function()
+                    managementOpen = false
+                    render()
+                end,
+            }),
+            ui.button({
+                text = "Close",
+                onClick = "closePanel",
+            }),
+        }))
+        return
+    end
+
     local rows = {}
     local filters = {}
 
@@ -276,6 +401,15 @@ render = function()
             defaultControl("Global", "Global default"),
             defaultControl("Chromium", "Chromium default"),
             defaultControl("Electron", "Electron default"),
+        }),
+
+        ui.button({
+            text = "Manage profiles",
+            variant = "outline",
+            onClick = function()
+                managementOpen = true
+                render()
+            end,
         }),
 
         ui.input({
@@ -388,6 +522,8 @@ function refreshApps()
 end
 
 function onOpen(context)
+    managementOpen = reopenManagement
+    reopenManagement = false
     panelOpen = true
 
 
