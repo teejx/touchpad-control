@@ -7,12 +7,15 @@ local hyprland = require("./lib/hyprland.luau")
 
 local busy = false
 local dirty = true
+local stopping = false
 local ticks = 0
 local installedApps = {}
 local scanInstalled = true
 
 local function finish(success, message)
     busy = false
+
+    if stopping then return end
 
     noctalia.state.set("serviceStatus", message)
 
@@ -23,7 +26,7 @@ local function finish(success, message)
 end
 
 local function synchronize()
-    if busy or not dirty then return end
+    if stopping or busy or not dirty then return end
 
     busy = true
     dirty = false
@@ -42,6 +45,8 @@ local function synchronize()
         end
 
         local function apply()
+            if stopping then return end
+
             local apps = installed.merge(running, installedApps)
             local seen = {}
 
@@ -118,3 +123,16 @@ function update()
     synchronize()
 end
 
+
+
+function onExit(signal, reason)
+    stopping = true
+    dirty = false
+
+    if reason == "disable"
+        or reason == "uninstall"
+        or reason == "shutdown"
+    then
+        hyprland.deactivate()
+    end
+end

@@ -3,6 +3,7 @@ local M = {}
 
 local busy = false
 local pending = nil
+local stopped = false
 
 local function validFactor(value)
     return math.clamp(tonumber(value) or 1.0, 0.05, 2.0)
@@ -65,13 +66,24 @@ local function ruleName(class)
 end
 
 local function execute()
-    if busy or not pending then return end
+    if stopped or busy or not pending then return end
 
     local request = pending
     pending = nil
     busy = true
 
     local code = {
+        [[
+            if teejx_touchpad_baseline == nil then
+                local baseline =
+                    hl.get_config("input.touchpad.scroll_factor")
+
+                assert(type(baseline) == "number",
+                    "Cannot capture touchpad baseline")
+
+                teejx_touchpad_baseline = baseline
+            end
+        ]],
         "teejx_touchpad_rules = teejx_touchpad_rules or {}",
         string.format(
             "hl.config({input = {touchpad = {scroll_factor = %.2f}}})",
@@ -154,6 +166,8 @@ local function execute()
 end
 
 function M.apply(apps, profiles, callback)
+    if stopped then return end
+
     local rules = {}
     local global = validFactor(profiles.defaults.Global)
 
@@ -181,6 +195,46 @@ function M.apply(apps, profiles, callback)
     }
 
     execute()
+end
+
+function M.deactivate()
+    stopped = true
+    pending = nil
+
+    local code = [[
+        local failures = 0
+
+        for class, rule in pairs(teejx_touchpad_rules or {}) do
+            local ok = pcall(function()
+                rule.handle:set_enabled(false)
+            end)
+
+            if ok then
+                teejx_touchpad_rules[class] = nil
+            else
+                failures = failures + 1
+            end
+        end
+
+        if type(teejx_touchpad_baseline) == "number" then
+            hl.config({
+                input = {
+                    touchpad = {
+                        scroll_factor = teejx_touchpad_baseline
+                    }
+                }
+            })
+
+            teejx_touchpad_baseline = nil
+        end
+
+        assert(failures == 0,
+            "Some touchpad rules could not be disabled")
+    ]]
+
+    return noctalia.runAsync({
+        "hyprctl", "eval", code
+    })
 end
 
 return M
