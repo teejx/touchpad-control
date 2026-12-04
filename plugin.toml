@@ -6,13 +6,13 @@ plugin_api = 56
 description = "Global and per-application touchpad scroll control."
 icon = "settings"
 license = "MIT"
-dependencies = ["hyprctl"]
+dependencies = ["hyprctl", "python3"]
 
 [[panel]]
 id = "panel"
 entry = "panel.luau"
-width = 420
-height = 300
+width = 560
+height = 680
 placement = "floating"
 position = "center"
 open_near_click = false
