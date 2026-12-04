@@ -4,7 +4,7 @@
 - [x] M2 - Plugin foundation
 - [x] M3 - Automatic application detection
 - [x] M4 - Graphical interface
-- [ ] M5 - Live adjustments and persistence
+- [x] M5 - Live adjustments and persistence
 - [ ] M6 - Configuration management
 - [ ] M7 - Testing and release
 
@@ -40,3 +40,16 @@
 - Individual and global reset controls verified.
 - Native Noctalia theme adaptation verified.
 - Actual scroll adjustment and persistence deferred to M5.
+
+## M5 - Live Adjustments and Persistence
+- Native Hyprland scroll sensitivity integration implemented.
+- Global and per-application sensitivity controls working.
+- Chromium and Electron category inheritance implemented.
+- Persistent JSON profile storage implemented.
+- Native Noctalia background service implemented.
+- Automatic restoration after Hyprland reload verified.
+- Automatic restoration after full reboot verified.
+- Installed application rules restored without opening the panel.
+- Unnecessary periodic profile writes removed.
+- Actual scrolling in additional Electron apps pending final testing.
+- Detection of previously unknown runtimes pending final testing.

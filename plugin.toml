@@ -16,3 +16,8 @@ height = 680
 placement = "floating"
 position = "center"
 open_near_click = false
+
+
+[[service]]
+id = "service"
+entry = "service.luau"

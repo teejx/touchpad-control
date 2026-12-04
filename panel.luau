@@ -3,6 +3,13 @@ local applications = require("./lib/applications.luau")
 local installed = require("./lib/installed.luau")
 local profiles = require("./lib/profiles.luau")
 
+local storage = require("./lib/storage.luau")
+local profilesLoaded = false
+local storageReady = false
+
+local applyStatus = "Ready"
+
+
 local apps = {}
 local installedApps = {}
 local installedScanned = false
@@ -23,6 +30,34 @@ local displayNames = {
 }
 
 local render
+
+local function applyProfiles()
+    if not storageReady then
+        applyStatus = "Profile storage unavailable"
+        render()
+        return
+    end
+
+    local saved, saveError = storage.save(profiles)
+
+    if not saved then
+        applyStatus = "Save failed: " .. tostring(saveError)
+        render()
+        return
+    end
+
+    applyStatus = "Applying..."
+    noctalia.state.set("profilesChanged", noctalia.json.encode({
+        defaults = profiles.defaults,
+        overrides = profiles.overrides,
+        categories = profiles.categories,
+    }))
+end
+
+noctalia.state.watch("serviceStatus", function(value)
+    applyStatus = tostring(value)
+    if panelOpen and render then render() end
+end)
 
 local function slider(value, callback)
     return ui.slider({
@@ -53,6 +88,7 @@ local function defaultControl(category, label)
         }),
         slider(profiles.defaults[category], function(value)
             profiles.setDefault(category, value)
+            applyProfiles()
             render()
         end),
     })
@@ -122,6 +158,7 @@ local function applicationRow(app)
                 enabled = custom,
                 onClick = function()
                     profiles.resetApp(class)
+                    applyProfiles()
                     render()
                 end,
             }),
@@ -129,6 +166,7 @@ local function applicationRow(app)
 
         slider(profiles.effective(app), function(value)
             profiles.setOverride(class, value)
+            applyProfiles()
             render()
         end),
 
@@ -156,6 +194,7 @@ local function applicationRow(app)
                         profiles.categories[class] = name
                     end
 
+                    applyProfiles()
                     render()
                 end,
             }),
@@ -224,7 +263,7 @@ render = function()
         }),
 
         ui.label({
-            text = status .. " | Preview mode",
+            text = status .. " | " .. applyStatus,
             fontSize = 12,
         }),
 
@@ -267,6 +306,7 @@ render = function()
                 onClick = function()
                     if confirmReset then
                         profiles.resetAll()
+                        applyProfiles()
                         confirmReset = false
                     else
                         confirmReset = true
@@ -319,7 +359,12 @@ function refreshApps()
             status = tostring(#result) .. " running | " ..
                 tostring(#apps) .. " discovered"
             loading = false
-            if panelOpen then render() end
+
+            if panelOpen then
+                render()
+
+
+            end
         end
 
         if not installedScanned then
@@ -344,8 +389,20 @@ end
 
 function onOpen(context)
     panelOpen = true
+
+
+    if not profilesLoaded then
+        local loaded, loadError = storage.load(profiles)
+        storageReady = loaded
+        profilesLoaded = true
+
+        if not loaded then
+            applyStatus = "Load failed: " .. tostring(loadError)
+        end
+    end
     installedScanned = false
     confirmReset = false
+    applyStatus = noctalia.state.get("serviceStatus") or "Waiting for service"
     noctalia.setUpdateInterval(2000)
     render()
     refreshApps()
