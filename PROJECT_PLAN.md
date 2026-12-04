@@ -3,7 +3,7 @@
 - [x] M1 - Technical feasibility
 - [x] M2 - Plugin foundation
 - [x] M3 - Automatic application detection
-- [ ] M4 - Graphical interface
+- [x] M4 - Graphical interface
 - [ ] M5 - Live adjustments and persistence
 - [ ] M6 - Configuration management
 - [ ] M7 - Testing and release
@@ -30,3 +30,13 @@
 - Panel dimensions increased to 560 x 680.
 - Python 3 added as a dependency.
 - Manual category overrides moved to M4.
+
+## M4 - Graphical Sensitivity Controls
+- Global, Chromium and Electron sliders implemented.
+- Individual application overrides implemented.
+- Category inheritance implemented.
+- Application search and filters verified.
+- Manual runtime classification verified.
+- Individual and global reset controls verified.
+- Native Noctalia theme adaptation verified.
+- Actual scroll adjustment and persistence deferred to M5.

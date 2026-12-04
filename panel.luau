@@ -1,103 +1,296 @@
-local installed = require("./lib/installed.luau")
-local installedApps = {}
-local installedScanned = false
-
 
 local applications = require("./lib/applications.luau")
+local installed = require("./lib/installed.luau")
+local profiles = require("./lib/profiles.luau")
 
 local apps = {}
-local status = "Detecting applications..."
-local loading = false
+local installedApps = {}
+local installedScanned = false
 local panelOpen = false
+local loading = false
+local status = "Detecting applications..."
+local query = ""
+local filter = "All"
+local confirmReset = false
 
 local displayNames = {
     ["brave-browser"] = "Brave Browser",
     ["kitty"] = "Kitty",
+    ["code"] = "Visual Studio Code",
+    ["chatgpt"] = "ChatGPT",
     ["discord"] = "Discord",
     ["vesktop"] = "Vesktop",
-    ["chatgpt"] = "ChatGPT",
-    ["firefox"] = "Firefox",
-    ["org.kde.dolphin"] = "Dolphin",
-    ["thunar"] = "Thunar",
-    ["code"] = "Visual Studio Code",
-    ["chromium"] = "Chromium",
-    ["google-chrome"] = "Google Chrome",
 }
 
-local function render()
-    local rows = {}
+local render
 
-    for _, app in ipairs(apps) do
-        local iconPath = noctalia.appIconPath(app.class, 32)
-        local appIcon
+local function slider(value, callback)
+    return ui.slider({
+        min = 0.05,
+        max = 2.0,
+        step = 0.05,
+        value = value,
+        controlSize = "sm",
+        onChange = callback,
+    })
+end
 
-        if iconPath then
-            appIcon = ui.image({
-                path = iconPath,
-                width = 32,
-                height = 32,
-                fit = "contain",
-            })
-        else
-            appIcon = ui.glyph({
-                name = "apps",
-                size = 28,
-            })
+local function defaultControl(category, label)
+    return ui.column({
+        key = "default-" .. category,
+        gap = 2,
+    }, {
+        ui.row({ align = "center" }, {
+            ui.label({
+                text = label,
+                flexGrow = 1,
+                fontWeight = "medium",
+            }),
+            ui.label({
+                text = string.format("%.2f", profiles.defaults[category]),
+                color = "primary",
+            }),
+        }),
+        slider(profiles.defaults[category], function(value)
+            profiles.setDefault(category, value)
+            render()
+        end),
+    })
+end
+
+local function applicationRow(app)
+    local class = app.class
+    local category = profiles.category(app)
+    local custom = profiles.overrides[class] ~= nil
+    local iconPath = noctalia.appIconPath(class, 32)
+
+    local icon = iconPath and ui.image({
+        path = iconPath,
+        width = 32,
+        height = 32,
+        fit = "contain",
+    }) or ui.glyph({
+        name = "apps",
+        size = 28,
+    })
+
+    local categories = {
+        "Automatic", "Chromium", "Electron", "Other"
+    }
+
+    local selectedIndex = 0
+
+    for i, name in ipairs(categories) do
+        if profiles.categories[class] == name then
+            selectedIndex = i - 1
         end
+    end
 
-        table.insert(rows, ui.row({
-            key = app.class,
-            gap = 12,
-            padding = 10,
-            radius = 8,
-            fill = "surface_container",
-            align = "center",
-        }, {
-            appIcon,
-            ui.column({ gap = 4, flexGrow = 1 }, {
+    return ui.column({
+        key = class,
+        gap = 6,
+        padding = 10,
+        radius = 8,
+        fill = "surface_container",
+    }, {
+        ui.row({ gap = 10, align = "center" }, {
+            icon,
+            ui.column({ flexGrow = 1, gap = 2 }, {
                 ui.label({
-                    text = displayNames[app.class:lower()] or app.name,
+                    text = displayNames[class:lower()] or app.name,
                     fontWeight = "bold",
                     fontSize = 15,
                 }),
                 ui.label({
-                    text = (app.runtime or "Unknown") .. " | " ..
+                    text = category .. " | " ..
                         (app.running and
                             (tostring(app.windows) .. " window(s)")
                             or "Closed"),
                     fontSize = 12,
                 }),
             }),
+            ui.label({
+                text = string.format("%.2f", profiles.effective(app)),
+                color = "primary",
+                fontWeight = "bold",
+            }),
+            ui.button({
+                glyph = "refresh",
+                variant = "ghost",
+                controlSize = "sm",
+                tooltip = "Restore inherited sensitivity",
+                enabled = custom,
+                onClick = function()
+                    profiles.resetApp(class)
+                    render()
+                end,
+            }),
+        }),
+
+        slider(profiles.effective(app), function(value)
+            profiles.setOverride(class, value)
+            render()
+        end),
+
+        ui.row({ gap = 8, align = "center" }, {
+            ui.label({
+                text = custom and "Custom sensitivity"
+                    or "Inherited sensitivity",
+                fontSize = 11,
+                flexGrow = 1,
+            }),
+            ui.select({
+                options = categories,
+                selectedIndex = selectedIndex,
+                controlSize = "sm",
+                width = 132,
+                onChange = function(value)
+                    local index = tonumber(value)
+                    if index == nil then return end
+
+                    local name = categories[index + 1]
+
+                    if name == "Automatic" then
+                        profiles.categories[class] = nil
+                    elseif name then
+                        profiles.categories[class] = name
+                    end
+
+                    render()
+                end,
+            }),
+        }),
+    })
+end
+
+render = function()
+    local rows = {}
+    local filters = {}
+
+    for _, name in ipairs({
+        "All", "Chromium", "Electron", "Other"
+    }) do
+        local filterName = name
+
+        table.insert(filters, ui.button({
+            key = name,
+            text = name,
+            variant = filter == name and "primary" or "outline",
+            controlSize = "sm",
+            flexGrow = 1,
+            onClick = function()
+                filter = filterName
+                render()
+            end,
+        }))
+    end
+
+    for _, app in ipairs(apps) do
+        local category = profiles.category(app)
+        local name = displayNames[app.class:lower()] or app.name
+        local searchable = (name .. " " .. app.class):lower()
+
+        local matchesFilter =
+            filter == "All"
+            or filter == category
+            or (filter == "Other"
+                and category ~= "Chromium"
+                and category ~= "Electron")
+
+        if matchesFilter
+            and searchable:find(query:lower(), 1, true)
+        then
+            table.insert(rows, applicationRow(app))
+        end
+    end
+
+    if #rows == 0 then
+        table.insert(rows, ui.label({
+            text = "No matching applications",
+            textAlign = "center",
         }))
     end
 
     panel.render(ui.column({
-        gap = 12,
+        gap = 10,
         padding = 12,
         flexGrow = 1,
     }, {
         ui.label({
             text = "Touchpad Control",
-            fontSize = 20,
+            fontSize = 22,
             fontWeight = "bold",
             color = "primary",
         }),
-        ui.label({ text = status, fontSize = 12 }),
+
+        ui.label({
+            text = status .. " | Preview mode",
+            fontSize = 12,
+        }),
+
+        ui.column({
+            gap = 8,
+            padding = 12,
+            radius = 10,
+            fill = "surface_container",
+        }, {
+            defaultControl("Global", "Global default"),
+            defaultControl("Chromium", "Chromium default"),
+            defaultControl("Electron", "Electron default"),
+        }),
+
+        ui.input({
+            key = "application-search",
+            value = query,
+            placeholder = "Search applications...",
+            controlSize = "sm",
+            onChange = function(value)
+                query = tostring(value)
+                render()
+            end,
+        }),
+
+        ui.row({ gap = 6 }, filters),
+
         ui.scroll({
             flexGrow = 1,
             gap = 8,
         }, rows),
+
+        ui.separator({}),
+
         ui.row({ gap = 8 }, {
             ui.button({
-                text = "Refresh",
-                enabled = not loading,
-                onClick = "refreshApps",
+                text = confirmReset and "Confirm reset" or "Reset all",
+                variant = confirmReset and "destructive" or "outline",
                 flexGrow = 1,
+                onClick = function()
+                    if confirmReset then
+                        profiles.resetAll()
+                        confirmReset = false
+                    else
+                        confirmReset = true
+                    end
+                    render()
+                end,
+            }),
+            ui.button({
+                text = confirmReset and "Cancel" or "Refresh",
+                flexGrow = 1,
+                onClick = function()
+                    if confirmReset then
+                        confirmReset = false
+                        render()
+                    else
+                        installedScanned = false
+                        refreshApps()
+                    end
+                end,
             }),
             ui.button({
                 text = "Close",
-                onClick = "closePanel",
                 flexGrow = 1,
+                onClick = "closePanel",
             }),
         }),
     }))
@@ -107,57 +300,59 @@ function refreshApps()
     if loading or not panelOpen then return end
 
     loading = true
+
     applications.detect(function(result, err)
-        loading = false
-        if not panelOpen then return end
-
-        if err then
-            status = tostring(err)
-        else
-            local function finish()
-                apps = installed.merge(result, installedApps)
-                status = tostring(#result) .. " running | " ..
-                    tostring(#apps) .. " discovered"
-                loading = false
-                if panelOpen then render() end
-            end
-
-            if not installedScanned then
-                loading = true
-                installed.detect(function(discovered, scanError)
-                    if discovered then
-                        installedApps = discovered
-                        installedScanned = true
-                    end
-
-                    finish()
-
-                    if scanError then
-                        status = tostring(scanError)
-                        if panelOpen then render() end
-                    end
-                end)
-            else
-                finish()
-            end
+        if not panelOpen then
+            loading = false
+            return
         end
 
-        render()
+        if err then
+            loading = false
+            status = tostring(err)
+            render()
+            return
+        end
+
+        local function finish()
+            apps = installed.merge(result, installedApps)
+            status = tostring(#result) .. " running | " ..
+                tostring(#apps) .. " discovered"
+            loading = false
+            if panelOpen then render() end
+        end
+
+        if not installedScanned then
+            installed.detect(function(discovered, scanError)
+                if discovered then
+                    installedApps = discovered
+                    installedScanned = true
+                end
+
+                finish()
+
+                if scanError then
+                    status = tostring(scanError)
+                    if panelOpen then render() end
+                end
+            end)
+        else
+            finish()
+        end
     end)
 end
 
 function onOpen(context)
     panelOpen = true
     installedScanned = false
+    confirmReset = false
     noctalia.setUpdateInterval(2000)
     render()
     refreshApps()
 end
 
 function update()
-    if panelOpen then
-        refreshApps()
-    end
+    if panelOpen then refreshApps() end
 end
 
 function onClose()
