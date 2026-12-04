@@ -21,3 +21,8 @@ open_near_click = false
 [[service]]
 id = "service"
 entry = "service.luau"
+
+
+[[widget]]
+id = "widget"
+entry = "widget.luau"
