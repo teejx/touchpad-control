@@ -97,7 +97,14 @@ local function defaultControl(category, label)
             }),
         }),
         slider(profiles.defaults[category], function(value)
-            profiles.setDefault(category, value)
+            local number = tonumber(value)
+            if not number then return end
+
+            if math.abs(number - profiles.defaults[category]) < 0.0001 then
+                return
+            end
+
+            profiles.setDefault(category, number)
             applyProfiles()
             render()
         end),
@@ -175,7 +182,14 @@ local function applicationRow(app)
         }),
 
         slider(profiles.effective(app), function(value)
-            profiles.setOverride(class, value)
+            local number = tonumber(value)
+            if not number then return end
+
+            if math.abs(number - profiles.effective(app)) < 0.0001 then
+                return
+            end
+
+            profiles.setOverride(class, number)
             applyProfiles()
             render()
         end),
